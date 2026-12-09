@@ -55,21 +55,14 @@ def score_momentum(runners: list) -> pd.DataFrame:
         nums = [int(x) for x in str(last_6).split("/") if x.isdigit()]
         return nums[0] if nums else 7
 
-    df["Last_Pos"] = df["Last_6_Runs"].apply(calc_pos)
-    df["Momentum_Score"] = ()
-    df["Last_Pos"] = df["Last_6_Runs"].apply(calc_pos)
-    df["Momentum_Score"] = (
-        15.0
-        - (df["Last_Pos"].clip(upper=12) * 1.1)
-        + df["Last_6_Runs"].apply(
-            lambda x: str(x).split("/").count("1") * 3.0
-            + str(x).split("/").count("2") * 1.8
-            + str(x).split("/").count("3") * 1.0
-        )
-    ).round(2)
-    return df.sort_values(by="Momentum_Score", ascending=False).reset_index(drop=True)
+    def calc_score(row):
+        runs = str(row["Last_6_Runs"]).split("/")
+        base = 15.0 - (min(row["Last_Pos"], 12) * 1.1)
+        bonus = runs.count("1") * 3.0 + runs.count("2") * 1.8 + runs.count("3") * 1.0
+        return round(base + bonus, 2)
 
-
+    df["Last_Pos"] = df["Last_6_Runs"].apply(calc_pos)
+    df["Momentum_Score"] = df.apply(calc_score, axis=1)
     return df.sort_values(by="Momentum_Score", ascending=False).reset_index(drop=True)
 
 
