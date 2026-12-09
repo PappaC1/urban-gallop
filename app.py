@@ -53,7 +53,7 @@ def score_momentum(runners: list) -> pd.DataFrame:
 
     def calc_pos(last_6):
         nums = [int(x) for x in str(last_6).split("/") if x.isdigit()]
-        return nums[-1] if nums else 7
+        return nums[0] if nums else 7
 
     df["Last_Pos"] = df["Last_6_Runs"].apply(calc_pos)
     df["Momentum_Score"] = (
@@ -361,7 +361,7 @@ with tab2:
         st.dataframe(show_sec, use_container_width=True, hide_index=True)
 
 with tab3:
-    st.subheader("🏆 Combined Racecard + Sectional Selections")
+    st.subheader("🏆 Combined Final Picks")
     if st.session_state.racecard_df.empty:
         st.info("Load or paste today's Racecard in **Step 1** first.")
     else:
@@ -374,7 +374,19 @@ with tab3:
                 final_df["Momentum_Score"] + (final_df["Strong_Finish_Score"] * 1.5)
             ).round(2)
             final_df = final_df.sort_values(by="Combined_Score", ascending=False).reset_index(drop=True)
+
+            # Put key columns first for mobile screen
+            front_cols = ["No", "Horse", "Combined_Score", "Last_400m", "Strong_Finish_Score", "Momentum_Score", "Last_6_Runs"]
+            final_df = final_df[[c for c in front_cols if c in final_df.columns]]
         else:
             st.warning("No sectionals loaded in Step 2 yet — showing Racecard Momentum rankings only.")
+            final_df["Combined_Score"] = final_df["Momentum_Score"]
+            front_cols = ["No", "Horse", "Combined_Score", "Last_6_Runs", "Last_Pos"]
+            final_df = final_df[[c for c in front_cols if c in final_df.columns]]
+
+        # Show Top 3 Picks summary banner
+        top3 = final_df.head(3)
+        picks_text = " | ".join([f"**#{int(r['No'])} {r['Horse']}** ({r['Combined_Score']})" for _, r in top3.iterrows()])
+        st.success(f"🎯 **Top 3 Selections:** {picks_text}")
 
         st.dataframe(final_df, use_container_width=True, hide_index=True)
