@@ -16,7 +16,7 @@ if "sectionals_df" not in st.session_state:
 
 
 # ==========================================
-# 1. YOUR ORIGINAL SCORING & SCRAPING HELPERS
+# 1. SCORING & SCRAPING HELPERS
 # ==========================================
 def parse_lengths_behind(lb_str: str) -> float:
     lb_str = str(lb_str).strip().upper()
@@ -54,6 +54,7 @@ def score_momentum(runners: list) -> pd.DataFrame:
     if not runners:
         return pd.DataFrame()
     df = pd.DataFrame(runners).drop_duplicates(subset=["Horse"])
+
     def calc_pos(last_6):
         nums = [int(x) for x in str(last_6).split("/") if x.isdigit()]
         return nums[-1] if nums else 7
@@ -189,9 +190,6 @@ def get_upcoming_card(race_date: str, venue: str, race_no: int) -> pd.DataFrame:
 # ==========================================
 def parse_pasted_racecard(raw_text: str) -> pd.DataFrame:
     runners = []
-    # Handles BOTH Android column layouts:
-    # Layout A: "1  LOVELY MILES  1152  11843  4  1/8/4/12/11/7"
-    # Layout B: "1  7/3/3/12/5/3  ALWAYS FLUKE"
     pat_a = re.compile(r"(?:^|\n)\s*(\d{1,2})\s+([A-Z][A-Z\s'-]{2,}?)\s+(?:[\d\s-]+?)\s+([\d/A-Z-]{3,})")
     pat_b = re.compile(r"(?:^|\n)\s*(\d{1,2})\s+([\d/A-Z-]{3,})\s+([A-Z][A-Z\s'-]{2,})")
 
@@ -223,7 +221,6 @@ def parse_pasted_sectionals(raw_text: str) -> pd.DataFrame:
             splits = [float(x) for x in re.findall(r"\b\d{2}\.\d{2}\b", m.group(4))]
             time_m = re.search(r"\b\d:\d{2}\.\d{2}\b", m.group(4))
             if len(splits) >= 2:
-                # Check if splits are already 400m+200m or individual 200m sub-splits
                 last_200 = splits[-1]
                 last_400 = splits[-2] if splits[-2] > 20.0 else round(splits[-2] + splits[-1], 2)
                 rows.append({
@@ -239,3 +236,8 @@ def parse_pasted_sectionals(raw_text: str) -> pd.DataFrame:
     if not rows:
         blocks = re.split(r"(?=\b\d{1,2}\s+\d{1,2}\s+[A-Z][A-Z\s'-]{2,}\s*\([A-Z0-9]+\))", raw_text)
         for blk in blocks:
+            hdr = re.search(r"\b(\d{1,2})\s+(\d{1,2})\s+([A-Z][A-Z\s'-]{2,}?)\s*\([A-Z0-9]+\)", blk)
+            if hdr:
+                pos = hdr.group(1)
+                no = hdr.group(2)
+                horse = hdr.group(3).strip().upper()
