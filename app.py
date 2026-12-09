@@ -7,7 +7,6 @@ import streamlit as st
 st.set_page_config(page_title="HKJC Strong Finish & Card Analyzer", page_icon="🏇", layout="centered")
 st.title("🏇 HKJC Strong Finish & Card Analyzer")
 
-# Initialize session state across tabs
 if "racecard_df" not in st.session_state:
     st.session_state.racecard_df = pd.DataFrame()
 
@@ -15,9 +14,6 @@ if "sectionals_df" not in st.session_state:
     st.session_state.sectionals_df = pd.DataFrame()
 
 
-# ==========================================
-# 1. SCORING & SCRAPING HELPERS
-# ==========================================
 def parse_lengths_behind(lb_str: str) -> float:
     lb_str = str(lb_str).strip().upper()
     if lb_str in ["-", "", "NAN", "NONE"]:
@@ -100,8 +96,8 @@ def scrape_hkjc_race(race_date: str, venue: str, race_no: int) -> pd.DataFrame:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    p_en = "https://hkjc.com"
-    p_old = "https://hkjc.com"
+    p_en = "https://racing.hkjc.com/en-us/local/information"
+    p_old = "https://racing.hkjc.com/racing/information/English/Racing"
     urls = [
         f"{p_en}/displaysectionaltime?racedate={race_date}&RaceNo={race_no}",
         f"{p_en}/archive/displaysectionaltime?racedate={race_date}&RaceNo={race_no}",
@@ -167,8 +163,8 @@ def get_upcoming_card(race_date: str, venue: str, race_no: int) -> pd.DataFrame:
     }
     parts = race_date.split("/")
     ymd = f"{parts[2]}/{parts[1]}/{parts[0]}" if len(parts) == 3 else race_date
-    p_en = "https://hkjc.com"
-    p_old = "https://hkjc.com"
+    p_en = "https://racing.hkjc.com/en-us/local/information"
+    p_old = "https://racing.hkjc.com/racing/information/English/Racing"
     urls = [
         f"{p_en}/racecard?racedate={ymd}&Racecourse={venue}&RaceNo={race_no}",
         f"{p_old}/RaceCard.aspx?RaceDate={ymd}&Racecourse={venue}&RaceNo={race_no}",
@@ -185,9 +181,6 @@ def get_upcoming_card(race_date: str, venue: str, race_no: int) -> pd.DataFrame:
     return pd.DataFrame()
 
 
-# ==========================================
-# 2. UPGRADED MOBILE COPY-PASTE PARSERS
-# ==========================================
 def parse_pasted_racecard(raw_text: str) -> pd.DataFrame:
     runners = []
     pat_a = re.compile(r"(?:^|\n)\s*(\d{1,2})\s+([A-Z][A-Z\s'-]{2,}?)\s+(?:[\d\s-]+?)\s+([\d/A-Z-]{3,})")
@@ -214,7 +207,6 @@ def parse_pasted_racecard(raw_text: str) -> pd.DataFrame:
 def parse_pasted_sectionals(raw_text: str) -> pd.DataFrame:
     rows = []
 
-    # 1. Single-line format: "1 2 HORSE NAME (H123) ... 23.10 11.40 1:09.82"
     for line in raw_text.splitlines():
         m = re.match(r"^(\d{1,2})\s+(\d{1,2})\s+([A-Z][A-Z\s'\-]+?)\s*(?:\([A-Z0-9]+\))?\s+(.+)$", line.strip())
         if m:
@@ -232,7 +224,6 @@ def parse_pasted_sectionals(raw_text: str) -> pd.DataFrame:
                     "Final_Time": time_m.group(0) if time_m else "",
                 })
 
-    # 2. Multi-line Android copy format (splits stacked across lines under HORSE NAME (H123))
     if not rows:
         blocks = re.split(r"(?=\b\d{1,2}\s+\d{1,2}\s+[A-Z][A-Z\s'-]{2,}\s*\([A-Z0-9]+\))", raw_text)
         for blk in blocks:
@@ -241,3 +232,149 @@ def parse_pasted_sectionals(raw_text: str) -> pd.DataFrame:
                 pos = hdr.group(1)
                 no = hdr.group(2)
                 horse = hdr.group(3).strip().upper()
+
+                sub200 = [float(x) for x in re.findall(r"\b(1[0-4]\.\d{2})\b", blk)]
+                sub400 = [float(x) for x in re.findall(r"\b(2[1-6]\.\d{2})\b", blk)]
+                time_m = re.search(r"\b\d:\d{2}\.\d{2}\b", blk)
+
+                if len(sub200) >= 2:
+                    last_200 = sub200[-1]
+                    last_400 = round(sub200[-2] + sub200[-1], 2)
+                elif sub400:
+                    last_400 = sub400[-1]
+                    last_200 = sub200[-1] if sub200 else round(last_400 / 2, 2)
+                else:
+                    continue
+
+                rows.append({
+                    "Pos": pos,
+                    "No": no,
+                    "Horse": horse,
+                    "Last_400m": last_400,
+                    "Last_200m": last_200,
+                    "Final_Time": time_m.group(0) if time_m else "",
+                })
+
+    if not rows:
+        return pd.DataFrame()
+    return score_hkjc_df(pd.DataFrame(rows))
+
+
+tab1, tab2, tab3 = st.tabs([
+    "🔮 Step 1: Racecard",
+    "⚡ Step 2: Sectionals",
+    "🏆 Combined Final Picks",
+])
+
+with tab1:
+    st.markdown("**Option A: Auto-Pull HKJC Racecard**")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    with c1:
+        up_date = st.text_input("Date (DD/MM/YYYY)", value="09/12/2026", key="up_date")
+    with c2:
+        up_venue = st.selectbox("Track", options=["HV", "ST"], index=0, key="up_venue")
+    with c3:
+        up_race = st.number_input("Race", min_value=1, max_value=11, value=1, key="up_race")
+
+    if st.button("🔮 Auto-Pull Racecard", use_container_width=True):
+        up_df = get_upcoming_card(up_date, up_venue, up_race)
+        if up_df.empty:
+            st.warning("HKJC blocked direct scrape — use Option B below to paste the copied Racecard.")
+        else:
+            st.session_state.racecard_df = up_df
+            st.success(f"Loaded {len(up_df)} runners!")
+
+    st.divider()
+    st.markdown("**Option B: Paste Copied HKJC Racecard (Android Select All -> Copy)**")
+    card_paste = st.text_area("Paste HKJC Racecard here:", height=150, key="card_paste")
+    if st.button("⚡ Rank Racecard Runners", type="primary", use_container_width=True):
+        if card_paste.strip():
+            df_card = parse_pasted_racecard(card_paste)
+            if not df_card.empty:
+                st.session_state.racecard_df = df_card
+                st.success(f"Loaded {len(df_card)} runners from pasted Racecard!")
+            else:
+                st.error("Could not detect runners. Make sure you copied the Racecard table.")
+
+    if not st.session_state.racecard_df.empty:
+        st.dataframe(st.session_state.racecard_df, use_container_width=True, hide_index=True)
+
+with tab2:
+    st.markdown("**Option A: Auto-Pull Past Race Sectionals**")
+    sc1, sc2, sc3 = st.columns([2, 1, 1])
+    with sc1:
+        date_input = st.text_input("Past Race Date (DD/MM/YYYY)", value="25/11/2026", key="sec_date")
+    with sc2:
+        venue_input = st.selectbox("Track", options=["HV", "ST"], index=0, key="sec_venue")
+    with sc3:
+        race_number = st.number_input("Race", min_value=1, max_value=11, value=3, key="sec_race")
+
+    if st.button("🚀 Pull & Add Sectional Data", use_container_width=True):
+        pulled_sec = scrape_hkjc_race(date_input, venue_input, race_number)
+        if pulled_sec.empty:
+            st.warning("No sectional data returned — use Option B below to paste the copied Sectional table.")
+        else:
+            combined = pd.concat([st.session_state.sectionals_df, pulled_sec], ignore_index=True)
+            st.session_state.sectionals_df = (
+                combined.sort_values(by="Strong_Finish_Score", ascending=False)
+                .drop_duplicates(subset=["Horse"], keep="first")
+                .reset_index(drop=True)
+            )
+            st.success(f"Added {len(pulled_sec)} sectional records!")
+
+    st.divider()
+    st.markdown("**Option B: Paste Copied HKJC Sectional Table (Supports Multiple Races)**")
+    hk_paste = st.text_area("Paste HKJC Sectional Table here:", height=150, key="sec_paste")
+
+    b1, b2 = st.columns([3, 1])
+    with b1:
+        add_paste = st.button("🧨 Add & Rank Strong Finishers", type="primary", use_container_width=True)
+    with b2:
+        clear_sec = st.button("🗑️ Clear", use_container_width=True)
+
+    if clear_sec:
+        st.session_state.sectionals_df = pd.DataFrame()
+        st.rerun()
+
+    if add_paste and hk_paste.strip():
+        df_pasted = parse_pasted_sectionals(hk_paste)
+        if df_pasted.empty:
+            st.warning("No sectional rows detected. Make sure horse names and splits are included.")
+        else:
+            combined = pd.concat([st.session_state.sectionals_df, df_pasted], ignore_index=True)
+            st.session_state.sectionals_df = (
+                combined.sort_values(by="Strong_Finish_Score", ascending=False)
+                .drop_duplicates(subset=["Horse"], keep="first")
+                .reset_index(drop=True)
+            )
+            st.success(f"Added {len(df_pasted)} horses! Total stored: {len(st.session_state.sectionals_df)}")
+
+    if not st.session_state.sectionals_df.empty:
+        only_card = st.checkbox(
+            "Filter to ONLY horses in Step 1 Racecard",
+            value=not st.session_state.racecard_df.empty,
+        )
+        show_sec = st.session_state.sectionals_df.copy()
+        if only_card and not st.session_state.racecard_df.empty:
+            card_names = set(st.session_state.racecard_df["Horse"].str.upper())
+            show_sec = show_sec[show_sec["Horse"].str.upper().isin(card_names)]
+        st.dataframe(show_sec, use_container_width=True, hide_index=True)
+
+with tab3:
+    st.subheader("🏆 Combined Racecard + Sectional Selections")
+    if st.session_state.racecard_df.empty:
+        st.info("Load or paste today's Racecard in **Step 1** first.")
+    else:
+        final_df = st.session_state.racecard_df.copy()
+        if not st.session_state.sectionals_df.empty:
+            sec_cols = ["Horse", "Strong_Finish_Score", "Last_400m", "Last_200m"]
+            final_df = pd.merge(final_df, st.session_state.sectionals_df[sec_cols], on="Horse", how="left")
+            final_df["Strong_Finish_Score"] = final_df["Strong_Finish_Score"].fillna(0.0)
+            final_df["Combined_Score"] = (
+                final_df["Momentum_Score"] + (final_df["Strong_Finish_Score"] * 1.5)
+            ).round(2)
+            final_df = final_df.sort_values(by="Combined_Score", ascending=False).reset_index(drop=True)
+        else:
+            st.warning("No sectionals loaded in Step 2 yet — showing Racecard Momentum rankings only.")
+
+        st.dataframe(final_df, use_container_width=True, hide_index=True)
