@@ -1,12 +1,13 @@
 import re
 import pandas as pd
+import requests
+from bs4 import BeautifulSoup
 import streamlit as st
 
 st.set_page_config(page_title="HKJC Strong Finish & Card Analyzer", page_icon="🏇", layout="centered")
-
 st.title("🏇 HKJC Strong Finish & Card Analyzer")
 
-# Initialize session state to store data across tabs
+# Initialize session state across tabs
 if "racecard_df" not in st.session_state:
     st.session_state.racecard_df = pd.DataFrame()
 
@@ -14,216 +15,227 @@ if "sectionals_df" not in st.session_state:
     st.session_state.sectionals_df = pd.DataFrame()
 
 
-# --- PARSER 1: HKJC RACECARD ---
-def parse_racecard(raw_text: str) -> pd.DataFrame:
-    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    runners = []
+# ==========================================
+# 1. YOUR ORIGINAL SCORING & SCRAPING HELPERS
+# ==========================================
+def parse_lengths_behind(lb_str: str) -> float:
+    lb_str = str(lb_str).strip().upper()
+    if lb_str in ["-", "", "NAN", "NONE"]:
+        return 0.0
+    special = {"NOSE": 0.05, "N": 0.05, "SH": 0.1, "HD": 0.2, "NK": 0.3}
+    if lb_str in special:
+        return special[lb_str]
+    total = 0.0
+    for part in lb_str.split("-"):
+        if "/" in part:
+            num, den = part.split("/")
+            total += float(num) / float(den)
+        else:
+            try:
+                total += float(part)
+            except ValueError:
+                pass
+    return round(total, 2)
 
-    # Matches HKJC Racecard rows: Horse No, Last 6 Runs (e.g. 7/3/3/12/5/3), Horse Name
-    row_pattern = re.compile(r"^(\d{1,2})\s+([\d/A-Z-]+)\s+([A-Z][A-Z\s'-]+?)(?:\s+[A-Z0-9]{4})?$")
 
-    for i, line in enumerate(lines):
-        m = row_pattern.match(line)
-        if m:
-            no = int(m.group(1))
-            last_6 = m.group(2)
-            horse = m.group(3).strip()
+def score_hkjc_df(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    df["400m_Diff"] = (df["Last_400m"].mean() - df["Last_400m"]).round(2)
+    df["200m_Diff"] = (df["Last_200m"].mean() - df["Last_200m"]).round(2)
+    lb_col = df["Lengths_Behind"] if "Lengths_Behind" in df.columns else 0.0
+    df["Strong_Finish_Score"] = (
+        (df["400m_Diff"] * 1.5) + (df["200m_Diff"] * 2.0) - (lb_col * 0.15)
+    ).round(2)
+    return df.sort_values(by="Strong_Finish_Score", ascending=False).reset_index(drop=True)
 
-            # Score Last 6 Runs (lower finishing positions = higher score)
-            runs = [int(x) for x in last_6.split("/") if x.isdigit()]
-            if runs:
-                # Weight recent runs slightly higher
-                weights = [1.5, 1.3, 1.1, 1.0, 0.9, 0.8][: len(runs)]
-                score = sum((15 - min(r, 14)) * w for r, w in zip(runs, weights)) / len(runs)
-            else:
-                score = 0.0
 
-            runners.append({
-                "No": no,
-                "Horse": horse,
-                "Last_6_Runs": last_6,
-                "Card_Score": round(score, 1),
-            })
-
-    # Fallback flexible parser if mobile copy splits columns onto separate lines
+def score_momentum(runners: list) -> pd.DataFrame:
     if not runners:
-        for i in range(len(lines) - 2):
-            if lines[i].isdigit() and 1 <= int(lines[i]) <= 14:
-                if "/" in lines[i + 1]:
-                    no = int(lines[i])
-                    last_6 = lines[i + 1]
-                    horse = re.sub(r"\s+[A-Z]\d{3}$", "", lines[i + 2]).strip()
-                    if horse.isupper() and len(horse) > 2:
-                        runs = [int(x) for x in last_6.split("/") if x.isdigit()]
-                        weights = [1.5, 1.3, 1.1, 1.0, 0.9, 0.8][: len(runs)]
-                        score = (
-                            sum((15 - min(r, 14)) * w for r, w in zip(runs, weights)) / len(runs)
-                            if runs
-                            else 0.0
-                        )
-                        runners.append({
-                            "No": no,
-                            "Horse": horse,
-                            "Last_6_Runs": last_6,
-                            "Card_Score": round(score, 1),
-                        })
-
+        return pd.DataFrame()
     df = pd.DataFrame(runners).drop_duplicates(subset=["Horse"])
-    if not df.empty:
-        df = df.sort_values(by="Card_Score", ascending=False).reset_index(drop=True)
-    return df
+    def calc_pos(last_6):
+        nums = [int(x) for x in str(last_6).split("/") if x.isdigit()]
+        return nums[-1] if nums else 7
 
-
-# --- PARSER 2: HKJC SECTIONAL TIMES ---
-def parse_sectionals(raw_text: str) -> pd.DataFrame:
-    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    records = []
-
-    # Detect horse names followed by sectional times (e.g. 23.25 / 11.77)
-    horse_header = re.compile(r"^(?:\d+\s+)?([A-Z][A-Z\s'-]{2,})(?:\([A-Z0-9]+\))?$")
-    split_pattern = re.compile(r"\b(2[1-6]\.\d{2})\b")
-    last200_pattern = re.compile(r"\b(1[0-4]\.\d{2})\b")
-
-    current_horse = None
-    buffer_lines = []
-
-    for line in lines:
-        # Skip common HKJC footer/header noise
-        if any(skip in line for skip in ["Copyright", "FAQ", "Jockey Club", "Sectional Time"]):
-            continue
-
-        m = horse_header.match(line)
-        if m and len(m.group(1).strip()) >= 3 and not any(ch.isdigit() for ch in m.group(1)):
-            if current_horse and buffer_lines:
-                block = " ".join(buffer_lines)
-                s400 = [float(x) for x in split_pattern.findall(block)]
-                s200 = [float(x) for x in last200_pattern.findall(block)]
-                if s400:
-                    last_400 = s400[-1]
-                    last_200 = s200[-1] if s200 else round(last_400 / 2, 2)
-                    # Strong finish score: faster than 23.50s yields higher points
-                    sec_score = max(0.0, round((24.00 - last_400) * 1.5 + (12.00 - last_200), 2))
-                    records.append({
-                        "Horse": current_horse,
-                        "Sec_Score": sec_score,
-                        "Last_400m": last_400,
-                        "Last_200m": last_200,
-                    })
-            current_horse = m.group(1).strip()
-            buffer_lines = []
-        elif current_horse:
-            buffer_lines.append(line)
-
-    # Flush last horse
-    if current_horse and buffer_lines:
-        block = " ".join(buffer_lines)
-        s400 = [float(x) for x in split_pattern.findall(block)]
-        s200 = [float(x) for x in last200_pattern.findall(block)]
-        if s400:
-            last_400 = s400[-1]
-            last_200 = s200[-1] if s200 else round(last_400 / 2, 2)
-            sec_score = max(0.0, round((24.00 - last_400) * 1.5 + (12.00 - last_200), 2))
-            records.append({
-                "Horse": current_horse,
-                "Sec_Score": sec_score,
-                "Last_400m": last_400,
-                "Last_200m": last_200,
-            })
-
-    return pd.DataFrame(records)
-
-
-# --- TABS ---
-tab1, tab2, tab3 = st.tabs([
-    "🔮 Rank HKJC Racecard",
-    "⚡ Analyze Sectionals",
-    "🏆 Combined Final Picks",
-])
-
-# === TAB 1: RACECARD ===
-with tab1:
-    st.markdown("**Step 1:** Open HKJC Racecard on Android → **Select All & Copy** → Paste below:")
-    card_text = st.text_area("Paste HKJC Racecard here:", height=160, key="card_input")
-
-    if st.button("⚡ Rank Racecard Runners", type="primary", use_container_width=True):
-        if card_text.strip():
-            df_card = parse_racecard(card_text)
-            if not df_card.empty:
-                st.session_state.racecard_df = df_card
-                st.success(f"Loaded {len(df_card)} runners from today's Racecard!")
-            else:
-                st.error("Could not detect runners. Make sure you copied the full HKJC Racecard page.")
-
-    if not st.session_state.racecard_df.empty:
-        st.dataframe(st.session_state.racecard_df, use_container_width=True, hide_index=True)
-
-# === TAB 2: SECTIONALS ===
-with tab2:
-    st.markdown("**Step 2:** Open past HKJC Sectional Time page → **Select All & Copy** → Paste below:")
-    st.caption("💡 Tip: You can paste multiple past races one by one—the app keeps and matches all runners from Step 1.")
-
-    sec_text = st.text_area("Paste HKJC Sectional Table here:", height=160, key="sec_input")
-
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        add_btn = st.button("🧨 Add & Rank Strong Finishers", type="primary", use_container_width=True)
-    with col2:
-        clear_btn = st.button("🗑️ Clear", use_container_width=True)
-
-    if clear_btn:
-        st.session_state.sectionals_df = pd.DataFrame()
-        st.rerun()
-
-    if add_btn and sec_text.strip():
-        new_sec = parse_sectionals(sec_text)
-        if not new_sec.empty:
-            combined_sec = pd.concat([st.session_state.sectionals_df, new_sec], ignore_index=True)
-            # Keep each horse's fastest Last_400m split if pasted across multiple races
-            combined_sec = (
-                combined_sec.sort_values(by="Last_400m", ascending=True)
-                .drop_duplicates(subset=["Horse"], keep="first")
-                .reset_index(drop=True)
-            )
-            st.session_state.sectionals_df = combined_sec
-            st.success(f"Added sectional data! Total unique horses stored: {len(combined_sec)}")
-        else:
-            st.error("No sectional splits found in pasted text.")
-
-    if not st.session_state.sectionals_df.empty:
-        only_todays = st.checkbox(
-            "Show ONLY horses running in Step 1 Racecard",
-            value=not st.session_state.racecard_df.empty,
+    df["Last_Pos"] = df["Last_6_Runs"].apply(calc_pos)
+    df["Momentum_Score"] = (
+        15.0
+        - (df["Last_Pos"].clip(upper=12) * 1.1)
+        + df["Last_6_Runs"].apply(
+            lambda x: str(x).count("1") * 3.0 + str(x).count("2") * 1.8 + str(x).count("3") * 1.0
         )
-        display_sec = st.session_state.sectionals_df.copy()
+    ).round(2)
+    return df.sort_values(by="Momentum_Score", ascending=False).reset_index(drop=True)
 
-        if only_todays and not st.session_state.racecard_df.empty:
-            todays_horses = set(st.session_state.racecard_df["Horse"].str.upper())
-            display_sec = display_sec[display_sec["Horse"].str.upper().isin(todays_horses)]
 
-        display_sec = display_sec.sort_values(by="Sec_Score", ascending=False).reset_index(drop=True)
-        st.dataframe(display_sec, use_container_width=True, hide_index=True)
+def extract_rows_from_soup(soup: BeautifulSoup) -> pd.DataFrame:
+    rows = []
+    for table in soup.find_all("table"):
+        for tr in table.find_all("tr"):
+            cols = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
+            if len(cols) < 5 or not re.match(r"^\d{1,2}$", cols[0]) or not re.match(r"^\d{1,2}$", cols[1]):
+                continue
+            splits = [
+                float(re.findall(r"\b\d{2}\.\d{2}\b", c)[-1])
+                for c in cols[3:-1]
+                if re.findall(r"\b\d{2}\.\d{2}\b", c)
+            ]
+            if len(splits) >= 2:
+                rows.append({
+                    "Pos": cols[0],
+                    "No": cols[1],
+                    "Horse": re.sub(r"\s*\([A-Z0-9]+\)", "", cols[2]).strip().upper(),
+                    "Last_400m": round(splits[-2] + splits[-1], 2),
+                    "Last_200m": splits[-1],
+                    "Final_Time": cols[-1],
+                })
+    return pd.DataFrame(rows)
 
-# === TAB 3: COMBINED RANKINGS ===
-with tab3:
-    st.subheader("🏆 Combined Racecard + Sectional Selections")
 
-    if st.session_state.racecard_df.empty:
-        st.info("Paste tomorrow's Racecard in **Step 1** first.")
-    else:
-        final_df = st.session_state.racecard_df.copy()
+@st.cache_data(ttl=3600)
+def scrape_hkjc_race(race_date: str, venue: str, race_no: int) -> pd.DataFrame:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    p_en = "https://hkjc.com"
+    p_old = "https://hkjc.com"
+    urls = [
+        f"{p_en}/displaysectionaltime?racedate={race_date}&RaceNo={race_no}",
+        f"{p_en}/archive/displaysectionaltime?racedate={race_date}&RaceNo={race_no}",
+        f"{p_old}/DisplaySectionalTime.aspx?RaceDate={race_date}&Racecourse={venue}&RaceNo={race_no}",
+    ]
+    df = pd.DataFrame()
+    for url in urls:
+        try:
+            resp = requests.get(url, headers=headers, timeout=15)
+            if resp.status_code == 200:
+                df = extract_rows_from_soup(BeautifulSoup(resp.text, "lxml"))
+                if not df.empty:
+                    break
+        except Exception:
+            continue
+    if df.empty:
+        return df
 
-        if not st.session_state.sectionals_df.empty:
-            final_df = pd.merge(
-                final_df,
-                st.session_state.sectionals_df[["Horse", "Sec_Score", "Last_400m", "Last_200m"]],
-                on="Horse",
-                how="left",
-            )
-            final_df["Sec_Score"] = final_df["Sec_Score"].fillna(0.0)
-            # Combined Score = Card Form Score + (Sectional Score * 2)
-            final_df["Total_Score"] = (final_df["Card_Score"] + final_df["Sec_Score"] * 2).round(2)
-            final_df = final_df.sort_values(by="Total_Score", ascending=False).reset_index(drop=True)
-        else:
-            st.warning("No sectionals added yet in Step 2—showing Racecard rankings only.")
+    for r_url in [
+        f"{p_en}/localresults?racedate={race_date}&Racecourse={venue}&RaceNo={race_no}",
+        f"{p_old}/LocalResults.aspx?RaceDate={race_date}&Racecourse={venue}&RaceNo={race_no}",
+    ]:
+        try:
+            r_resp = requests.get(r_url, headers=headers, timeout=15)
+            if r_resp.status_code == 200:
+                lb_map = {}
+                for tr in BeautifulSoup(r_resp.text, "lxml").find_all("tr"):
+                    tds = [td.get_text(strip=True) for td in tr.find_all("td")]
+                    if len(tds) >= 9 and re.match(r"^\d{1,2}$", tds[0]) and re.match(r"^\d{1,2}$", tds[1]):
+                        lb_map[tds[1]] = parse_lengths_behind(tds[8])
+                if lb_map:
+                    df["Lengths_Behind"] = df["No"].map(lb_map).fillna(0.0)
+                    break
+        except Exception:
+            continue
+    return score_hkjc_df(df)
 
-        st.dataframe(final_df, use_container_width=True, hide_index=True)
+
+def parse_racecard_soup(soup: BeautifulSoup) -> pd.DataFrame:
+    runners = []
+    for tr in soup.find_all("tr"):
+        tds = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
+        if len(tds) >= 6 and re.match(r"^\d{1,2}$", tds[0]):
+            h_no = int(tds[0])
+            h_name = ""
+            last_6 = ""
+            for idx in range(1, min(6, len(tds))):
+                val = tds[idx]
+                if re.match(r"^[\d\-/]+$", val) and "/" in val and not last_6:
+                    last_6 = val
+                elif re.search(r"[A-Z]{3,}", val) and not h_name:
+                    h_name = re.sub(r"\s*\([A-Z0-9]+\)", "", val).strip().upper()
+            if h_name and len(h_name) >= 3 and not h_name.isdigit():
+                runners.append({"No": h_no, "Horse": h_name, "Last_6_Runs": last_6 if last_6 else "First"})
+    return score_momentum(runners)
+
+
+@st.cache_data(ttl=1800)
+def get_upcoming_card(race_date: str, venue: str, race_no: int) -> pd.DataFrame:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    parts = race_date.split("/")
+    ymd = f"{parts[2]}/{parts[1]}/{parts[0]}" if len(parts) == 3 else race_date
+    p_en = "https://hkjc.com"
+    p_old = "https://hkjc.com"
+    urls = [
+        f"{p_en}/racecard?racedate={ymd}&Racecourse={venue}&RaceNo={race_no}",
+        f"{p_old}/RaceCard.aspx?RaceDate={ymd}&Racecourse={venue}&RaceNo={race_no}",
+    ]
+    for url in urls:
+        try:
+            resp = requests.get(url, headers=headers, timeout=15)
+            if resp.status_code == 200:
+                df = parse_racecard_soup(BeautifulSoup(resp.text, "lxml"))
+                if not df.empty:
+                    return df
+        except Exception:
+            continue
+    return pd.DataFrame()
+
+
+# ==========================================
+# 2. UPGRADED MOBILE COPY-PASTE PARSERS
+# ==========================================
+def parse_pasted_racecard(raw_text: str) -> pd.DataFrame:
+    runners = []
+    # Handles BOTH Android column layouts:
+    # Layout A: "1  LOVELY MILES  1152  11843  4  1/8/4/12/11/7"
+    # Layout B: "1  7/3/3/12/5/3  ALWAYS FLUKE"
+    pat_a = re.compile(r"(?:^|\n)\s*(\d{1,2})\s+([A-Z][A-Z\s'-]{2,}?)\s+(?:[\d\s-]+?)\s+([\d/A-Z-]{3,})")
+    pat_b = re.compile(r"(?:^|\n)\s*(\d{1,2})\s+([\d/A-Z-]{3,})\s+([A-Z][A-Z\s'-]{2,})")
+
+    for m in pat_a.finditer(raw_text):
+        no = int(m.group(1))
+        horse = re.sub(r"\s*\([A-Z0-9]+\)", "", m.group(2)).strip().upper()
+        last_6 = m.group(3).strip()
+        if 1 <= no <= 14 and "/" in last_6 and len(horse) >= 3:
+            runners.append({"No": no, "Horse": horse, "Last_6_Runs": last_6})
+
+    if not runners:
+        for m in pat_b.finditer(raw_text):
+            no = int(m.group(1))
+            last_6 = m.group(2).strip()
+            horse = re.sub(r"\s*\([A-Z0-9]+\)", "", m.group(3)).strip().upper()
+            if 1 <= no <= 14 and "/" in last_6 and len(horse) >= 3:
+                runners.append({"No": no, "Horse": horse, "Last_6_Runs": last_6})
+
+    return score_momentum(runners)
+
+
+def parse_pasted_sectionals(raw_text: str) -> pd.DataFrame:
+    rows = []
+
+    # 1. Single-line format: "1 2 HORSE NAME (H123) ... 23.10 11.40 1:09.82"
+    for line in raw_text.splitlines():
+        m = re.match(r"^(\d{1,2})\s+(\d{1,2})\s+([A-Z][A-Z\s'\-]+?)\s*(?:\([A-Z0-9]+\))?\s+(.+)$", line.strip())
+        if m:
+            splits = [float(x) for x in re.findall(r"\b\d{2}\.\d{2}\b", m.group(4))]
+            time_m = re.search(r"\b\d:\d{2}\.\d{2}\b", m.group(4))
+            if len(splits) >= 2:
+                # Check if splits are already 400m+200m or individual 200m sub-splits
+                last_200 = splits[-1]
+                last_400 = splits[-2] if splits[-2] > 20.0 else round(splits[-2] + splits[-1], 2)
+                rows.append({
+                    "Pos": m.group(1),
+                    "No": m.group(2),
+                    "Horse": m.group(3).strip().upper(),
+                    "Last_400m": last_400,
+                    "Last_200m": last_200,
+                    "Final_Time": time_m.group(0) if time_m else "",
+                })
+
+    # 2. Multi-line Android copy format (splits stacked across lines under HORSE NAME (H123))
+    if not rows:
+        blocks = re.split(r"(?=\b\d{1,2}\s+\d{1,2}\s+[A-Z][A-Z\s'-]{2,}\s*\([A-Z0-9]+\))", raw_text)
+        for blk in blocks:
