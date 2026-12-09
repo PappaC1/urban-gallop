@@ -57,7 +57,7 @@ def score_momentum(runners: list) -> pd.DataFrame:
 
     df["Last_Pos"] = df["Last_6_Runs"].apply(calc_pos)
     df["Momentum_Score"] = ()
-      df["Last_Pos"] = df["Last_6_Runs"].apply(calc_pos)
+    df["Last_Pos"] = df["Last_6_Runs"].apply(calc_pos)
     df["Momentum_Score"] = (
         15.0
         - (df["Last_Pos"].clip(upper=12) * 1.1)
