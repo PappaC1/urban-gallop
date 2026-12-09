@@ -63,8 +63,6 @@ def score_momentum(runners: list) -> pd.DataFrame:
             + str(x).split("/").count("3") * 1.0
         )
 
-        )
-    ).round(2)
     return df.sort_values(by="Momentum_Score", ascending=False).reset_index(drop=True)
 
 
