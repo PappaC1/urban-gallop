@@ -303,24 +303,59 @@ with tab2:
     st.markdown("**Option A: Auto-Pull Past Race Sectionals**")
     sc1, sc2, sc3 = st.columns([2, 1, 1])
     with sc1:
-        date_input = st.text_input("Past Race Date (DD/MM/YYYY)", value="25/11/2026", key="sec_date")
+        date_input = st.text_input("Past Race Date (DD/MM/YYYY)", value="09/12/2026", key="sec_date")
     with sc2:
         venue_input = st.selectbox("Track", options=["HV", "ST"], index=0, key="sec_venue")
     with sc3:
-        race_number = st.number_input("Race", min_value=1, max_value=11, value=3, key="sec_race")
+        race_number = st.number_input("Race", min_value=1, max_value=11, value=1, key="sec_race")
 
-    if st.button("🚀 Pull & Add Sectional Data", use_container_width=True):
+    p1, p2 = st.columns(2)
+    with p1:
+        pull_single = st.button("🚀 Pull Single Race", use_container_width=True)
+    with p2:
+        pull_full = st.button("⚡ Pull Full Meeting (R1-10)", type="primary", use_container_width=True)
+
+    if pull_single:
         pulled_sec = scrape_hkjc_race(date_input, venue_input, race_number)
         if pulled_sec.empty:
-            st.warning("No sectional data returned — use Option B below to paste the copied Sectional table.")
+            st.warning("No sectional data returned — check the date/track or use Option B below.")
         else:
+            pulled_sec["Race_Date"] = date_input
             combined = pd.concat([st.session_state.sectionals_df, pulled_sec], ignore_index=True)
             st.session_state.sectionals_df = (
                 combined.sort_values(by="Strong_Finish_Score", ascending=False)
                 .drop_duplicates(subset=["Horse"], keep="first")
                 .reset_index(drop=True)
             )
-            st.success(f"Added {len(pulled_sec)} sectional records!")
+            st.success(f"Added {len(pulled_sec)} runners from {date_input} R{race_number}!")
+
+    if pull_full:
+        progress = st.progress(0, text=f"Pulling {date_input} ({venue_input}) Races 1 to 10...")
+        all_races = []
+        races_found = 0
+        for r in range(1, 11):
+            progress.progress(r * 10, text=f"Fetching Race {r} of 10...")
+            df_r = scrape_hkjc_race(date_input, venue_input, r)
+            if not df_r.empty:
+                df_r["Race_Date"] = date_input
+                all_races.append(df_r)
+                races_found += 1
+        progress.empty()
+
+        if not all_races:
+            st.warning(f"No sectional data found for {date_input} ({venue_input}). Verify Track (HV vs ST) and Date.")
+        else:
+            meeting_df = pd.concat(all_races, ignore_index=True)
+            combined = pd.concat([st.session_state.sectionals_df, meeting_df], ignore_index=True)
+            st.session_state.sectionals_df = (
+                combined.sort_values(by="Strong_Finish_Score", ascending=False)
+                .drop_duplicates(subset=["Horse"], keep="first")
+                .reset_index(drop=True)
+            )
+            st.success(
+                f"Loaded {races_found} races ({len(meeting_df)} runners) from {date_input}! "
+                f"Total unique horses stored: {len(st.session_state.sectionals_df)}"
+            )
 
     st.divider()
     st.markdown("**Option B: Paste Copied HKJC Sectional Table (Supports Multiple Races)**")
@@ -328,7 +363,7 @@ with tab2:
 
     b1, b2 = st.columns([3, 1])
     with b1:
-        add_paste = st.button("🧨 Add & Rank Strong Finishers", type="primary", use_container_width=True)
+        add_paste = st.button("🧨 Add & Rank Strong Finishers", use_container_width=True)
     with b2:
         clear_sec = st.button("🗑️ Clear", use_container_width=True)
 
@@ -341,6 +376,7 @@ with tab2:
         if df_pasted.empty:
             st.warning("No sectional rows detected. Make sure horse names and splits are included.")
         else:
+            df_pasted["Race_Date"] = "Pasted"
             combined = pd.concat([st.session_state.sectionals_df, df_pasted], ignore_index=True)
             st.session_state.sectionals_df = (
                 combined.sort_values(by="Strong_Finish_Score", ascending=False)
@@ -359,6 +395,7 @@ with tab2:
             card_names = set(st.session_state.racecard_df["Horse"].str.upper())
             show_sec = show_sec[show_sec["Horse"].str.upper().isin(card_names)]
         st.dataframe(show_sec, use_container_width=True, hide_index=True)
+
 
 with tab3:
     st.subheader("🏆 Combined Final Picks")
